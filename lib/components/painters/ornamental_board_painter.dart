@@ -16,7 +16,7 @@ enum OrnamentalStyle {
     Color(0xff92734e),
     Color(0xffffde95),
     Color(0xff38675a),
-    Color(0xffafc898),
+    Color(0xff080e4f),
     _garden,
   ),
   christmas(
@@ -228,7 +228,13 @@ void _star(Canvas canvas, Offset center, double radius, Color color) {
 }
 
 void _garden(Canvas canvas) {
-  // Opposite sprays follow the rim, leaving the central four slots clear.
+  // Two sprays tucked between the gold frame and the 83-unit home rim.
+  final stem = Path()
+    ..moveTo(-85, -81)
+    ..cubicTo(-38, -105, 26, -109, 77, -74);
+  final vein = _line(const Color(0xffe6c889), 1.5);
+  final leaf = _ink(const Color(0xff45836b));
+  final fold = _ink(const Color(0xff90b886));
   for (var side = 0; side < 2; side++) {
     canvas.save();
     canvas.rotate(side * math.pi);
@@ -238,78 +244,84 @@ void _garden(Canvas canvas) {
         canvas.rotate(math.pi / 2);
         canvas.scale(1, -1);
       }
-      canvas.drawPath(
-        Path()
-          ..moveTo(-94, -88)
-          ..quadraticBezierTo(-19, -127, 70, -75),
-        _line(const Color(0xffe6c889), 2),
-      );
-      for (var i = 0; i < 7; i++) {
-        final t = i / 7;
+      canvas.drawPath(stem, vein);
+      for (final (x, y, angle, scale) in const [
+        (-67.0, -89.0, -.54, 1.15),
+        (-64.0, -91.0, .25, 1.05),
+        (-36.0, -98.0, -.32, .82),
+        (-21.0, -100.0, .48, .72),
+        (16.0, -98.0, -.24, .73),
+        (37.0, -93.0, .84, .83),
+        (60.0, -84.0, -.26, 1.0),
+      ]) {
         canvas.save();
-        canvas.translate(-68 + 140 * t, -98 + 36 * t * t - 16 * t);
-        canvas.rotate(i.isEven ? -.57 + t * .6 : .97);
-        final leaf = Path()
-          ..moveTo(0, 0)
-          ..quadraticBezierTo(10, -11, 24, 0)
-          ..quadraticBezierTo(8, 12, 0, 0);
-        canvas.drawPath(
-          leaf,
-          _ink(i.isEven ? const Color(0xffbed592) : const Color(0xff79ad85)),
-        );
-        canvas.drawLine(
-          Offset.zero,
-          const Offset(19, 0),
-          _line(const Color(0xffeff1b7), 1),
-        );
+        canvas.translate(x, y);
+        canvas.rotate(angle);
+        canvas.scale(scale);
+        canvas.drawPath(_leaf, leaf);
+        canvas.drawPath(_leafFold, fold);
         canvas.restore();
       }
+      canvas.drawCircle(
+        const Offset(33, -94),
+        2.3,
+        _ink(const Color(0xffffde95)),
+      );
       canvas.restore();
     }
-    _blossom(
-      canvas,
-      const Offset(-83, -80),
-      side == 0 ? 31 : 25,
-      const Color(0xffe87987),
-    );
-    _blossom(canvas, const Offset(-49, -97), 16, const Color(0xffffc99c));
-    _blossom(canvas, const Offset(-98, -43), 14, const Color(0xffffe2bf));
-    _blossom(canvas, const Offset(86, -84), 18, const Color(0xffed96a0));
+    canvas.translate(-82, -82);
+    if (side == 1) {
+      canvas.scale(.78);
+      canvas.rotate(.72);
+    }
+    _blueRose(canvas);
     canvas.restore();
   }
 }
 
-void _blossom(Canvas canvas, Offset center, double radius, Color tint) {
+final _leafFold = Path()
+  ..moveTo(0, 0)
+  ..quadraticBezierTo(10, -12, 27, 0)
+  ..quadraticBezierTo(12, -3, 0, 0);
+final _leaf = Path()
+  ..moveTo(0, 0)
+  ..quadraticBezierTo(10, -12, 27, 0)
+  ..quadraticBezierTo(10, 14, 0, 0);
+
+// A broad cupped petal with a turned-back edge. Overlap progressively
+// smaller petals to wind the blue folds into a tight spiral at the heart.
+final _rosePetal = Path()
+  ..moveTo(-26, 8)
+  ..cubicTo(-32, -4, -26, -25, -13, -26)
+  ..cubicTo(-4, -26, -4, -33, 9, -29)
+  ..cubicTo(19, -26, 26, -14, 25, -5)
+  ..cubicTo(17, -19, -17, -19, -26, 8);
+final _roseFold = Path()
+  ..moveTo(-25, -15)
+  ..cubicTo(-20, -29, -12, -24, -4, -29)
+  ..cubicTo(7, -35, 17, -26, 20, -20)
+  ..cubicTo(6, -34, -12, -20, -25, -15);
+
+void _blueRose(Canvas canvas) {
+  final blue = Paint()
+    ..shader = const LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        Color(0xff9adfff),
+        Color(0xff529eff),
+        Color(0xff254dd1),
+        Color(0xff112583),
+      ],
+    ).createShader(const Rect.fromLTRB(-32, -30, 32, -5));
+  final rim = _ink(const Color(0xc0cef7ff));
+  canvas.drawCircle(Offset.zero, 26, _ink(const Color(0xff183caa)));
   canvas.save();
-  canvas.translate(center.dx, center.dy);
-  canvas.scale(radius / 30);
-  final petal = Path()
-    ..moveTo(0, 1)
-    ..cubicTo(-24, -18, -12, -36, 0, -28)
-    ..cubicTo(12, -36, 24, -18, 0, 1);
-  final paint = Paint()
-    ..shader = LinearGradient(
-      begin: Alignment.bottomCenter,
-      end: Alignment.topCenter,
-      colors: [tint, const Color(0xfffff8e8)],
-    ).createShader(petal.getBounds());
-  for (var i = 0; i < 5; i++) {
-    canvas.drawPath(petal, paint);
-    canvas.drawPath(petal, _line(const Color(0x94fff6da), 1));
-    canvas.drawLine(
-      Offset.zero,
-      const Offset(-3, -17),
-      _line(const Color(0x70fff5ce), 1.6),
-    );
-    canvas.rotate(2 * math.pi / 5);
-  }
-  canvas.drawCircle(Offset.zero, 6, _ink(const Color(0xffa75632)));
-  for (var i = 0; i < 8; i++) {
-    canvas.drawCircle(
-      Offset.fromDirection(i * math.pi / 4, 6),
-      2,
-      _ink(const Color(0xffffd276)),
-    );
+  for (var i = 0; i < 13; i++) {
+    canvas.drawPath(_rosePetal, blue);
+    canvas.drawPath(_roseFold, rim);
+    canvas.rotate(1.87);
+    canvas.scale(i < 3 ? .97 : .83);
   }
   canvas.restore();
 }
