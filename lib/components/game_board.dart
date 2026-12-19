@@ -16,6 +16,7 @@ class GameBoard extends StatefulWidget {
 
   const GameBoard({super.key, required this.controller});
 
+  static const double frameWidth = 5;
   static const double maxBoardSize = 500.0;
 
   @override
@@ -136,7 +137,10 @@ class _GameBoardState extends State<GameBoard>
               height: boardSize,
               decoration: BoxDecoration(
                 color: AppColors.background,
-                border: Border.all(color: const Color(0xff2d3748), width: 5),
+                border: Border.all(
+                  color: const Color(0xff2d3748),
+                  width: GameBoard.frameWidth,
+                ),
                 borderRadius: BorderRadius.circular(20),
                 boxShadow: [
                   BoxShadow(
@@ -154,8 +158,9 @@ class _GameBoardState extends State<GameBoard>
                       child: RepaintBoundary(
                         child: CustomPaint(
                           size: Size.square(boardSize),
-                          painter: _staticPainter(
-                            boardTheme: boardTheme,
+                          painter: boardPainter(
+                            theme: boardTheme,
+                            seatColorIds: controller.seatColorIds,
                             activeSeats: activeSeats,
                           ),
                         ),
@@ -218,37 +223,6 @@ class _GameBoardState extends State<GameBoard>
     );
   }
 
-  CustomPainter _staticPainter({
-    required LudoBoardThemeDefinition boardTheme,
-    required Set<int> activeSeats,
-  }) {
-    switch (boardTheme.skin) {
-      case LudoBoardSkin.classic:
-        return StaticBoardPainter(
-          seatColorIds: controller.seatColorIds,
-          geometry: boardTheme.geometry,
-        );
-      case LudoBoardSkin.auroraCircuit:
-        return AuroraCircuitBoardPainter(
-          seatColorIds: controller.seatColorIds,
-          geometry: boardTheme.geometry,
-          activeSeats: activeSeats,
-        );
-      case LudoBoardSkin.solarisTemple:
-        return SolarisTempleBoardPainter(
-          seatColorIds: controller.seatColorIds,
-          geometry: boardTheme.geometry,
-          activeSeats: activeSeats,
-        );
-      case LudoBoardSkin.nusantara:
-        return NusantaraBoardPainter(
-          seatColorIds: controller.seatColorIds,
-          geometry: boardTheme.geometry,
-          activeSeats: activeSeats,
-        );
-    }
-  }
-
   Future<void> _handleTap(
     TapDownDetails details,
     double boardSize,
@@ -259,9 +233,12 @@ class _GameBoardState extends State<GameBoard>
     if (game == null || !controller.canSelectPiece) return;
     if (controller.myPlayerIndex < 0) return;
 
+    // The gesture includes the frame, while both painters use its inner square.
+    const inset = GameBoard.frameWidth;
+    if (boardSize <= 2 * inset) return;
     final boardPosition = boardMapper.boardPointFromLocal(
-      localPosition: details.localPosition,
-      renderedBoardExtent: boardSize,
+      localPosition: details.localPosition - const Offset(inset, inset),
+      renderedBoardExtent: boardSize - 2 * inset,
     );
 
     int? selectedPieceId;

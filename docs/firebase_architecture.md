@@ -1,5 +1,9 @@
 # Firebase architecture and cost notes
 
+For current gameplay authority, see [Server authority](../SERVER_AUTHORITY.md)
+and the [release review](ludora_release_review.md). The cost comparisons below
+describe the earlier presence migration and are estimates, not measurements.
+
 ## Data placement
 
 - Firestore `games/{roomCode}`: authoritative game snapshot, durable room
@@ -11,8 +15,8 @@
   session presence. Each session installs `onDisconnect().remove()`, so no
   periodic heartbeat is needed and closing one tab does not remove another
   tab's session.
-- Realtime Database `gameChat/{room}/latest`: ephemeral quick chat. A temporary
-  Firestore fallback preserves chat until RTDB is configured.
+- Realtime Database `gameChat/{room}/latest`: ephemeral quick chat. Current
+  clients read legacy chat but never write to active Firestore rooms.
 
 Animation completion is not authoritative. A roll or move is fully validated
 and committed in one Firestore transaction. Its action ID and turn version make
@@ -20,7 +24,7 @@ automatic transaction retries idempotent; subsequent state/phase validation
 prevents a user retry from applying the same logical turn twice. Applied action
 descriptors can safely remain in the snapshot until the next action. Old
 two-phase action descriptors are detected and cleared after a guarded recovery
-transaction that verifies the descriptor key before changing anything.
+transaction that checks the turn version and outstanding action state.
 
 ## Operation audit before this change
 
@@ -65,8 +69,7 @@ listener behavior.
   staggered so a later client usually observes the winner's snapshot before it
   attempts the same timeout/AI action; rare slow-network contention can still
   add transaction reads, but not duplicate state changes.
-- Chat: zero Firestore operations after RTDB is configured. If RTDB is not yet
-  available, the compatibility fallback retains the previous Firestore cost.
+- Chat: zero Firestore writes. Sending requires RTDB.
 - Matchmaking: the primary indexed query is capped at 5 candidates and the
   temporary missing-index fallback at 20.
 
@@ -111,24 +114,13 @@ all configured targets.
 
 ## Remaining authority/security boundary
 
-Firestore rules ensure that unauthenticated outsiders cannot write game data
-and constrain room joining. The app now uses atomic validation and shared rules,
-but participating clients are still untrusted and remain authoritative for dice
-RNG, movement requests, AI choices, match-result creation, and progression
-claims. A modified client can fabricate legal-looking state or rewards. App
-Check helps with abuse but cannot fix that trust boundary.
+Callable Functions now authorize and commit gameplay and reward decisions.
+Clients send intents and can update permitted waiting-room fields. Deploying
+the client alone does not deploy the corresponding backend protections.
 
 Realtime Database rules can authenticate the session owner/sender, but cannot
 consult Firestore room membership. Any authenticated user who guesses a room
 code could read that room's ephemeral presence/chat or post chat as themselves.
 Keeping room codes unguessable and enabling App Check limits casual abuse; hard
 membership enforcement requires a server-created RTDB membership claim or
-moving chat authorization behind the proposed server endpoint.
-
-The smallest practical fully authoritative follow-up is a small set of callable
-Cloud Functions (or one minimal Cloud Run service) for `roll`, `move`,
-`timeout/AI`, and `claimReward`. Each endpoint should authenticate the caller,
-load the room in a server transaction, run the same rule vectors, use server RNG
-and time, and write the result/action ID. Firestore rules can then deny clients
-from changing authoritative gameplay/reward fields. This needs a billing and
-operations decision, so it was intentionally not enabled or deployed here.
+moving chat authorization behind a trusted endpoint.

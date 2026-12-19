@@ -129,10 +129,10 @@ export async function claimMatchRewardIntent(
     ]);
     if (!resultSnapshot.exists) throw new HttpsError("not-found", "Match result not found.");
     const result = resultSnapshot.data()!;
-    if (result.authorityVersion !== 1) {
+    if (result.authorityVersion !== 1 || result.originalMatchId != null || result.mergedFromUid != null) {
       throw new HttpsError(
         "failed-precondition",
-        "Legacy client-authored results are not eligible for new rewards.",
+        "Only original server-authored results are eligible for new rewards.",
       );
     }
     const participants = Array.isArray(result.participantIds)
@@ -218,7 +218,7 @@ export async function completeAccountTransferIntent(
     const snapshot = await transaction.get(transferRef);
     if (!snapshot.exists) throw new HttpsError("not-found", "Account transfer not found.");
     const transfer = snapshot.data()!;
-    if (transfer.completedAt != null && transfer.claimedBy === targetUid) return String(transfer.sourceUid);
+    if (transfer.completedAt != null && transfer.claimedBy === targetUid) return null;
     if (!(transfer.expiresAt instanceof Timestamp) || transfer.expiresAt.toMillis() < Date.now()) {
       throw new HttpsError("deadline-exceeded", "The account transfer has expired.");
     }
@@ -233,23 +233,26 @@ export async function completeAccountTransferIntent(
     return String(transfer.sourceUid);
   });
 
-  const [sourceProfileSnapshot, targetProfileSnapshot, sourceHistory, sourceClaims] = await Promise.all([
-    db.collection("users").doc(sourceUid).get(),
-    db.collection("users").doc(targetUid).get(),
-    db.collection("matchResults").where("participantIds", "array-contains", sourceUid).get(),
-    db.collection("users").doc(sourceUid).collection("rewardClaims").get(),
-  ]);
-  const sourceProfile = sourceProfileSnapshot.data() ?? {};
-  const targetProfile = targetProfileSnapshot.data() ?? {};
-  const targetName = typeof targetProfile.displayName === "string" ? targetProfile.displayName.trim() : "";
-  const sourceName = typeof sourceProfile.displayName === "string" ? sourceProfile.displayName.trim() : "";
+  if (sourceUid == null) return {completed: true, duplicate: true};
+
+  const sourceRef = db.collection("users").doc(sourceUid);
+  const destinationRef = db.collection("accountTransferSources").doc(sourceUid);
   await db.runTransaction(async (transaction: Transaction) => {
     const targetRef = db.collection("users").doc(targetUid);
     const mergeRef = targetRef.collection("accountMerges").doc(sourceUid);
-    const [latestTarget, mergeSnapshot] = await Promise.all([
+    const [latestTarget, mergeSnapshot, source, destination] = await Promise.all([
       transaction.get(targetRef),
       transaction.get(mergeRef),
+      transaction.get(sourceRef),
+      transaction.get(destinationRef),
     ]);
+    if (destination.exists && destination.get("targetUid") !== targetUid) {
+      throw new HttpsError("failed-precondition", "This guest account was already transferred.");
+    }
+    const sourceProfile = source.data() ?? {};
+    const targetProfile = latestTarget.data() ?? {};
+    const targetName = typeof targetProfile.displayName === "string" ? targetProfile.displayName.trim() : "";
+    const sourceName = typeof sourceProfile.displayName === "string" ? sourceProfile.displayName.trim() : "";
     const completedTransfers = Array.isArray(latestTarget.get("completedAccountTransfers"))
       ? latestTarget.get("completedAccountTransfers").filter((value: unknown): value is string => typeof value === "string")
       : [];
@@ -257,6 +260,14 @@ export async function completeAccountTransferIntent(
       ? latestTarget.get("mergedSourceUids").filter((value: unknown): value is string => typeof value === "string")
       : [];
     const sourceAlreadyMerged = mergeSnapshot.exists || mergedSourceUids.includes(sourceUid);
+    if (!destination.exists) transaction.create(destinationRef, {targetUid, transferId});
+    // Debit and credit the same snapshot, including concurrent claims or purchases.
+    if (!sourceAlreadyMerged && source.exists) {
+      transaction.update(sourceRef, {
+        xp: 0, coins: 0, rewardedMatches: 0, rewardedWins: 0, rewardedPodiums: 0,
+        updatedAt: Timestamp.now(),
+      });
+    }
     transaction.set(targetRef, {
       ...(!latestTarget.exists ? {createdAt: Timestamp.now()} : {}),
       ...(!targetName && sourceName ? {displayName: sourceName} : {}),
@@ -282,9 +293,14 @@ export async function completeAccountTransferIntent(
     }
   });
 
+  const [sourceHistory, sourceClaims] = await Promise.all([
+    db.collection("matchResults").where("participantIds", "array-contains", sourceUid).get(),
+    sourceRef.collection("rewardClaims").get(),
+  ]);
   const writes: Array<{path: string; data: Record<string, unknown>}> = [];
   for (const document of sourceHistory.docs) {
     const value = document.data();
+    if (value.mergedFromUid != null || value.participantIds.includes(targetUid)) continue;
     const replace = (raw: unknown): string[] => Array.isArray(raw)
       ? [...new Set(raw.filter((item): item is string => typeof item === "string").map((id) => id === sourceUid ? targetUid : id))]
       : [];
@@ -300,7 +316,8 @@ export async function completeAccountTransferIntent(
       path: `matchResults/${document.id}__merged__${sourceUid}`,
       data: {
         ...value,
-        participantIds: replace(value.participantIds),
+        // Only the destination should see this history copy in its query.
+        participantIds: [targetUid],
         ranking: replace(value.ranking),
         playerNames: replaceMap(value.playerNames),
         preferredColors: replaceMap(value.preferredColors),
@@ -312,6 +329,7 @@ export async function completeAccountTransferIntent(
       },
     });
   }
+  const copiedMatches = writes.length;
   for (const document of sourceClaims.docs) {
     writes.push({
       path: `users/${targetUid}/rewardClaims/${document.id}__merged__${sourceUid}`,
@@ -330,5 +348,5 @@ export async function completeAccountTransferIntent(
     await batch.commit();
   }
   await transferRef.set({completedAt: Timestamp.now()}, {merge: true});
-  return {completed: true, copiedMatches: sourceHistory.size, copiedClaims: sourceClaims.size};
+  return {completed: true, copiedMatches, copiedClaims: sourceClaims.size};
 }

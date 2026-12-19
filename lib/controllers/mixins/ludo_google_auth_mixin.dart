@@ -216,6 +216,7 @@ mixin LudoGoogleAuthMixin on ChangeNotifier {
         await _reloadProfileAfterAuthChange();
         googleAuthMessage =
             'Signed in with Google, but the guest merge was incomplete.';
+        return GoogleAccountResult.signedIn;
       } else {
         googleAuthMessage = _friendlyFirebaseAuthError(error);
       }
@@ -226,6 +227,7 @@ mixin LudoGoogleAuthMixin on ChangeNotifier {
         await _reloadProfileAfterAuthChange();
         googleAuthMessage =
             'Signed in with Google, but the guest merge was incomplete.';
+        return GoogleAccountResult.signedIn;
       } else {
         googleAuthMessage = 'Could not merge the guest profile.';
       }

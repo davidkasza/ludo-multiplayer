@@ -185,12 +185,33 @@ class _LudoAppState extends State<LudoApp> with WidgetsBindingObserver {
     final normalized = value.trim();
     if (normalized.isEmpty || normalized.length > 15) return;
 
+    final uid = _controller.user?.uid;
     _playerNameSaveTimer = Timer(const Duration(milliseconds: 700), () {
+      if (_controller.user?.uid != uid || _controller.googleAuthBusy) return;
       unawaited(_controller.updateProfileName(normalized));
     });
   }
 
+  bool _enteringRoom = false;
+
+  Future<void> _enterRoom(
+    Future<void> Function() enter, {
+    bool resume = false,
+  }) async {
+    if (_enteringRoom || _controller.game != null) return;
+    _enteringRoom = true;
+    final uid = _controller.user?.uid;
+    try {
+      if (!resume) await _persistPlayerName();
+      if (!mounted || uid != _controller.user?.uid) return;
+      await enter();
+    } finally {
+      _enteringRoom = false;
+    }
+  }
+
   Future<void> _persistPlayerName() async {
+    if (_controller.googleAuthBusy) return;
     _playerNameSaveTimer?.cancel();
     _playerNameSaveTimer = null;
 
@@ -293,44 +314,37 @@ class _LudoAppState extends State<LudoApp> with WidgetsBindingObserver {
             playerName: playerName,
             onPlayerNameChanged: _handlePlayerNameChanged,
             onOpenProfile: () {
-              setState(() => showProfile = true);
+              if (!_enteringRoom) setState(() => showProfile = true);
             },
             resumableGame: resumableGame,
             resumableGameId: _controller.activeGameId,
             resumableGameAiControlled:
                 resumableGame != null &&
                 resumableGame.aiControlledPlayers.contains(currentUserId),
-            onContinueGame: () {
-              unawaited(_controller.continueActiveGame());
-            },
-            onCreateGame: () async {
-              await _persistPlayerName();
-              await _controller.createGame(
+            onContinueGame: () => _enterRoom(
+              () => _controller.continueActiveGame(),
+              resume: true,
+            ),
+            onCreateGame: () => _enterRoom(
+              () =>
+                  _controller.createGame(playerName, selectedBoard, isTestMode),
+            ),
+            onPlayComputer: () => _enterRoom(
+              () => _controller.createSoloGame(
                 playerName,
                 selectedBoard,
                 isTestMode,
-              );
-            },
-            onPlayComputer: () async {
-              await _persistPlayerName();
-              await _controller.createSoloGame(
+              ),
+            ),
+            onQuickMatch: () => _enterRoom(
+              () => _controller.randomJoinGame(
                 playerName,
                 selectedBoard,
                 isTestMode,
-              );
-            },
-            onQuickMatch: () async {
-              await _persistPlayerName();
-              await _controller.randomJoinGame(
-                playerName,
-                selectedBoard,
-                isTestMode,
-              );
-            },
-            onJoinGame: (code) async {
-              await _persistPlayerName();
-              await _controller.joinGame(playerName, code);
-            },
+              ),
+            ),
+            onJoinGame: (code) =>
+                _enterRoom(() => _controller.joinGame(playerName, code)),
             statusMessage: _controller.statusMessage,
           );
         },

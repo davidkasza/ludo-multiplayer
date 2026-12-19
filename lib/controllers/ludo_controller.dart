@@ -107,7 +107,12 @@ class LudoController extends ChangeNotifier
 
   Future<void> _initialize() async {
     await initAuth();
-    await initializeGoogleAuth();
+    try {
+      await initializeGoogleAuth();
+    } catch (error) {
+      // Linking can retry initialization without blocking guest startup.
+      if (kDebugMode) debugPrint('Google sign-in unavailable: $error');
+    }
     await loadProgressionConfig();
 
     if (user != null) {
@@ -339,7 +344,7 @@ class LudoController extends ChangeNotifier
   void dispose() {
     disposeAuth();
     _moveAnimationTicker?.dispose();
-    gameSubscription?.cancel();
+    disposeRoomListener();
     _visualActiveMoveClearTimer?.cancel();
     _diceRollAnimationTimer?.cancel();
     _diceResultHoldTimer?.cancel();

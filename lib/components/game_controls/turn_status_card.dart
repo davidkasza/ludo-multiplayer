@@ -104,7 +104,9 @@ class TurnStatusCard extends StatelessWidget {
                         key: ValueKey('$currentTurnId:$turnLabel'),
                         label: turnLabel,
                         color: currentStyle.base,
-                        iconColor: currentStyle.dark,
+                        iconColor: currentStyle.base.computeLuminance() < .18
+                            ? Colors.white
+                            : AppColors.background,
                         automated: currentIsAutomated,
                       ),
                     ),
@@ -178,6 +180,7 @@ class _TurnIdentity extends StatelessWidget {
         Flexible(
           child: Text(
             label,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               fontWeight: FontWeight.w900,

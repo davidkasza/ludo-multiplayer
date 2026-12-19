@@ -1,7 +1,14 @@
 import 'classic_grid_geometry.dart';
 import 'ludo_board_geometry.dart';
 
-enum LudoBoardSkin { classic, auroraCircuit, solarisTemple, nusantara }
+enum LudoBoardSkin {
+  classic,
+  auroraCircuit,
+  solarisTemple,
+  nusantara,
+  blossomGarden,
+  christmas,
+}
 
 class LudoBoardThemeDefinition {
   final String id;
@@ -26,6 +33,8 @@ abstract final class LudoBoardThemeResolver {
   static const String auroraCircuitId = 'auroraCircuit';
   static const String solarisTempleId = 'solarisTemple';
   static const String nusantaraId = 'nusantara';
+  static const String blossomGardenId = 'blossomGarden';
+  static const String christmasId = 'christmas';
 
   static const LudoBoardThemeDefinition classic = LudoBoardThemeDefinition(
     id: classicId,
@@ -57,25 +66,35 @@ abstract final class LudoBoardThemeResolver {
     geometry: ClassicGridGeometry(),
   );
 
+  static const blossomGarden = LudoBoardThemeDefinition(
+    id: blossomGardenId,
+    displayName: 'Blossom Garden',
+    skin: LudoBoardSkin.blossomGarden,
+    geometry: ClassicGridGeometry(),
+  );
+
+  static const christmas = LudoBoardThemeDefinition(
+    id: christmasId,
+    displayName: 'Christmas',
+    skin: LudoBoardSkin.christmas,
+    geometry: ClassicGridGeometry(),
+  );
+
   static const List<LudoBoardThemeDefinition> availableThemes = [
     classic,
     auroraCircuit,
     solarisTemple,
     nusantara,
+    blossomGarden,
+    christmas,
   ];
 
   static LudoBoardThemeDefinition resolve(String? boardId) {
-    switch (boardId?.trim().toLowerCase()) {
-      case 'auroracircuit':
-        return auroraCircuit;
-      case 'solaristemple':
-        return solarisTemple;
-      case 'nusantara':
-        return nusantara;
-      case 'classic':
-      default:
-        return classic;
+    final key = boardId?.trim().toLowerCase();
+    for (final theme in availableThemes) {
+      if (theme.id.toLowerCase() == key) return theme;
     }
+    return classic;
   }
 
   static String normalizeId(String? boardId) => resolve(boardId).id;

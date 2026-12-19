@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 
 import '../../models/ludo_models.dart';
 import '../../models/profile_models.dart';
-import '../../config/progression_config.dart';
 import '../../game/dice_skin.dart';
 
 mixin LudoProfileMixin on ChangeNotifier {
@@ -44,7 +43,7 @@ mixin LudoProfileMixin on ChangeNotifier {
   int get rewardedPodiums;
   set rewardedPodiums(int value);
 
-  Future<ProgressionReward?> claimProgressionFromResult(String matchId);
+  Future<void> settleMatch(String matchId);
 
   Future<void> loadMyProfile() async {
     final currentUser = user;
@@ -53,6 +52,7 @@ mixin LudoProfileMixin on ChangeNotifier {
     try {
       final reference = db.collection('users').doc(currentUser.uid);
       final snapshot = await reference.get();
+      if (user?.uid != currentUser.uid) return;
 
       if (snapshot.exists && snapshot.data() != null) {
         final profile = PlayerProfile.fromMap(snapshot.id, snapshot.data()!);
@@ -67,7 +67,6 @@ mixin LudoProfileMixin on ChangeNotifier {
 
         await reference.set({
           'isAnonymous': currentUser.isAnonymous,
-          'diceSkinId': profile.preferredDiceSkinId,
           'lastSeenAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
       } else {
@@ -93,19 +92,22 @@ mixin LudoProfileMixin on ChangeNotifier {
         print('Profile loading error: $error');
       }
     } finally {
-      profileLoaded = true;
-      activeGameChecked = true;
-      notifyListeners();
+      if (user?.uid == currentUser.uid) {
+        profileLoaded = true;
+        activeGameChecked = true;
+        notifyListeners();
+      }
     }
   }
 
-  Future<void> updateProfileName(String value) async {
+  Future<bool> updateProfileName(String value) async {
     final currentUser = user;
-    if (currentUser == null) return;
-
     final normalized = value.trim();
-    if (normalized.isEmpty || normalized.length > 15) return;
-
+    if (currentUser == null || normalized.isEmpty || normalized.length > 15) {
+      return false;
+    }
+    final previous = profileName;
+    if (previous == normalized) return true;
     profileName = normalized;
     notifyListeners();
 
@@ -116,10 +118,14 @@ mixin LudoProfileMixin on ChangeNotifier {
         'updatedAt': FieldValue.serverTimestamp(),
         'lastSeenAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
+      return user?.uid == currentUser.uid && profileName == normalized;
     } catch (error) {
-      if (kDebugMode) {
-        print('Profile name update error: $error');
+      if (user?.uid == currentUser.uid && profileName == normalized) {
+        profileName = previous;
+        notifyListeners();
       }
+      if (kDebugMode) print('Profile name update error: $error');
+      return false;
     }
   }
 
@@ -176,9 +182,7 @@ mixin LudoProfileMixin on ChangeNotifier {
     final currentUser = user;
     if (currentUser == null) return;
 
-    if (expectedGameId != null &&
-        activeGameId.isNotEmpty &&
-        activeGameId != expectedGameId) {
+    if (expectedGameId != null && activeGameId != expectedGameId) {
       return;
     }
 
@@ -188,11 +192,20 @@ mixin LudoProfileMixin on ChangeNotifier {
     notifyListeners();
 
     try {
-      await db.collection('users').doc(currentUser.uid).set({
-        'activeGameId': '',
-        'activeGameUpdatedAt': FieldValue.serverTimestamp(),
-        'lastSeenAt': FieldValue.serverTimestamp(),
-      }, SetOptions(merge: true));
+      final profile = db.collection('users').doc(currentUser.uid);
+      await db.runTransaction((transaction) async {
+        final latest = await transaction.get(profile);
+        if (!latest.exists ||
+            (expectedGameId != null &&
+                latest.data()?['activeGameId'] != expectedGameId)) {
+          return;
+        }
+        transaction.update(profile, {
+          'activeGameId': '',
+          'activeGameUpdatedAt': FieldValue.serverTimestamp(),
+          'lastSeenAt': FieldValue.serverTimestamp(),
+        });
+      });
     } catch (error) {
       if (kDebugMode) print('Active game clear error: $error');
     }
@@ -214,17 +227,19 @@ mixin LudoProfileMixin on ChangeNotifier {
 
     try {
       final snapshot = await db.collection('games').doc(roomId).get();
+      if (user?.uid != currentUser.uid || activeGameId != roomId) return;
       if (!snapshot.exists || snapshot.data() == null) {
-        await claimProgressionFromResult(roomId);
-        await clearMyActiveGame(expectedGameId: roomId);
+        if (snapshot.metadata.isFromCache) return;
+        resumableGame = null;
+        await settleMatch(roomId);
         return;
       }
 
       final candidate = LudoGame.fromMap(snapshot.data()!);
       if (candidate.status == 'finished' &&
           candidate.players.contains(currentUser.uid)) {
-        await claimProgressionFromResult(roomId);
-        await clearMyActiveGame(expectedGameId: roomId);
+        resumableGame = null;
+        await settleMatch(roomId);
         return;
       }
 

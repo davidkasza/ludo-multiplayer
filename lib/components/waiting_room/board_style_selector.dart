@@ -122,7 +122,11 @@ class _BoardStyleCard extends StatelessWidget {
                       child: RepaintBoundary(
                         child: CustomPaint(
                           size: const Size.square(76),
-                          painter: _painter(),
+                          painter: boardPainter(
+                            theme: theme,
+                            seatColorIds: seatColorIds,
+                            activeSeats: activeSeats,
+                          ),
                         ),
                       ),
                     ),
@@ -169,33 +173,5 @@ class _BoardStyleCard extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  CustomPainter _painter() {
-    switch (theme.skin) {
-      case LudoBoardSkin.classic:
-        return StaticBoardPainter(
-          seatColorIds: seatColorIds,
-          geometry: theme.geometry,
-        );
-      case LudoBoardSkin.auroraCircuit:
-        return AuroraCircuitBoardPainter(
-          seatColorIds: seatColorIds,
-          geometry: theme.geometry,
-          activeSeats: activeSeats,
-        );
-      case LudoBoardSkin.solarisTemple:
-        return SolarisTempleBoardPainter(
-          seatColorIds: seatColorIds,
-          geometry: theme.geometry,
-          activeSeats: activeSeats,
-        );
-      case LudoBoardSkin.nusantara:
-        return NusantaraBoardPainter(
-          seatColorIds: seatColorIds,
-          geometry: theme.geometry,
-          activeSeats: activeSeats,
-        );
-    }
   }
 }

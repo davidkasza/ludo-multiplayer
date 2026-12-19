@@ -7,10 +7,7 @@ import '../../theme/app_colors.dart';
 class PlayerPresenceBar extends StatelessWidget {
   final LudoController controller;
 
-  const PlayerPresenceBar({
-    super.key,
-    required this.controller,
-  });
+  const PlayerPresenceBar({super.key, required this.controller});
 
   @override
   Widget build(BuildContext context) {
@@ -37,8 +34,7 @@ class PlayerPresenceBar extends StatelessWidget {
                 controller: controller,
                 playerId: game.players[index],
               ),
-              if (index != game.players.length - 1)
-                const SizedBox(width: 6),
+              if (index != game.players.length - 1) const SizedBox(width: 6),
             ],
           ],
         ),
@@ -51,10 +47,7 @@ class _PresenceChip extends StatelessWidget {
   final LudoController controller;
   final String playerId;
 
-  const _PresenceChip({
-    required this.controller,
-    required this.playerId,
-  });
+  const _PresenceChip({required this.controller, required this.playerId});
 
   @override
   Widget build(BuildContext context) {
@@ -80,10 +73,7 @@ class _PresenceChip extends StatelessWidget {
               color: colour,
               shape: BoxShape.circle,
               boxShadow: [
-                BoxShadow(
-                  color: colour.withOpacity(0.35),
-                  blurRadius: 5,
-                ),
+                BoxShadow(color: colour.withOpacity(0.35), blurRadius: 5),
               ],
             ),
           ),
@@ -120,15 +110,15 @@ class _PresenceChip extends StatelessWidget {
   Color _stateColour(String state) {
     switch (state) {
       case PlayerPresence.online:
-        return AppColors.successGreen;
+        return AppColors.greenBright;
       case PlayerPresence.reconnecting:
         return Colors.orangeAccent;
       case PlayerPresence.ai:
         return AppColors.yellowBright;
       case PlayerPresence.forfeited:
-        return Colors.redAccent;
+        return Colors.redAccent.shade100;
       default:
-        return Colors.white38;
+        return Colors.white70;
     }
   }
 

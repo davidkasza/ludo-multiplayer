@@ -24,8 +24,15 @@ mixin LudoBotMixin on ChangeNotifier {
   Timer? _botTurnTimer;
   String? _scheduledAutomationStateKey;
   bool _automationBusy = false;
+  int _automationGeneration = 0;
+
+  void rescheduleAutomation() {
+    _cancelScheduledAutomation();
+    syncBotTurn();
+  }
 
   void cancelBotTurn() {
+    _automationGeneration++;
     _botTurnTimer?.cancel();
     _botTurnTimer = null;
     _scheduledAutomationStateKey = null;
@@ -89,6 +96,7 @@ mixin LudoBotMixin on ChangeNotifier {
     _scheduledAutomationStateKey = stateKey;
     _botTurnTimer = Timer(delay, () async {
       _botTurnTimer = null;
+      _scheduledAutomationStateKey = null;
       await _runAutomation(stateKey);
     });
   }
@@ -123,9 +131,11 @@ mixin LudoBotMixin on ChangeNotifier {
     final deadline = _automationDeadline(currentGame);
     if (!currentGame.isAiControlled(currentGame.currentTurn) &&
         (deadline == null || deadline.isAfter(estimatedServerNow))) {
+      syncBotTurn();
       return;
     }
 
+    final generation = _automationGeneration;
     _automationBusy = true;
     try {
       await gameplayFunctions.processTurnTimeout(
@@ -134,6 +144,7 @@ mixin LudoBotMixin on ChangeNotifier {
         actionId: db.collection('_actionIds').doc().id,
       );
     } on FirebaseFunctionsException catch (error) {
+      if (generation != _automationGeneration) return;
       if (error.code != 'aborted' && error.code != 'failed-precondition') {
         debugPrint(
           'Automated turn callable failed: ${error.code}: ${error.message}',
@@ -142,13 +153,19 @@ mixin LudoBotMixin on ChangeNotifier {
         notifyListeners();
       }
     } catch (error, stackTrace) {
+      if (generation != _automationGeneration) return;
       debugPrint('Automated turn failed: $error\n$stackTrace');
       statusMessage = 'Automated turn failed. Retrying...';
       notifyListeners();
     } finally {
-      _automationBusy = false;
-      _scheduledAutomationStateKey = null;
-      Future<void>.delayed(const Duration(milliseconds: 180), syncBotTurn);
+      if (generation == _automationGeneration) {
+        _automationBusy = false;
+        _scheduledAutomationStateKey = expectedStateKey;
+        _botTurnTimer = Timer(
+          const Duration(milliseconds: 180),
+          rescheduleAutomation,
+        );
+      }
     }
   }
 

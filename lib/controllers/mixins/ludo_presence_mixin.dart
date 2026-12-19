@@ -13,6 +13,8 @@ import '../../models/ludo_models.dart';
 /// user's sessions offline and no heartbeat writes are required.
 mixin LudoPresenceMixin on ChangeNotifier {
   FirebaseDatabase get realtimeDb;
+  void rescheduleAutomation();
+  void syncTurnClock();
   User? get user;
   String get gameId;
   LudoGame? get game;
@@ -73,7 +75,7 @@ mixin LudoPresenceMixin on ChangeNotifier {
         .onValue
         .listen(
           (event) {
-            if (_presenceRoomId != currentRoomId) return;
+            if (!identical(_sessionReference, sessionReference)) return;
             final value = event.snapshot.value;
             if (value is num) {
               _serverClockAnchor = DateTime.now().add(
@@ -82,6 +84,8 @@ mixin LudoPresenceMixin on ChangeNotifier {
               _serverClock
                 ..reset()
                 ..start();
+              syncTurnClock();
+              rescheduleAutomation();
             }
           },
           onError: (Object error) =>
@@ -93,7 +97,7 @@ mixin LudoPresenceMixin on ChangeNotifier {
         .onValue
         .listen(
           (event) {
-            if (_presenceRoomId != currentRoomId) return;
+            if (!identical(_sessionReference, sessionReference)) return;
             final resolved = _parsePresence(event.snapshot.value);
             _hasRealtimePresenceSnapshot = true;
             if (!mapEquals(resolved, _realtimePresence)) {
@@ -102,6 +106,7 @@ mixin LudoPresenceMixin on ChangeNotifier {
             }
           },
           onError: (Object error) {
+            if (!identical(_sessionReference, sessionReference)) return;
             _hasRealtimePresenceSnapshot = false;
             debugPrint('RTDB presence listener failed: $error');
           },
@@ -112,7 +117,7 @@ mixin LudoPresenceMixin on ChangeNotifier {
         .onValue
         .listen(
           (event) {
-            if (_presenceRoomId != currentRoomId) return;
+            if (!identical(_sessionReference, sessionReference)) return;
             final connected = event.snapshot.value == true;
             if (!connected) {
               if (localConnectionState != PlayerPresence.reconnecting) {
@@ -126,6 +131,7 @@ mixin LudoPresenceMixin on ChangeNotifier {
             notifyListeners();
           },
           onError: (Object error) {
+            if (!identical(_sessionReference, sessionReference)) return;
             localConnectionState = PlayerPresence.reconnecting;
             debugPrint('RTDB connection listener failed: $error');
             notifyListeners();
@@ -164,11 +170,13 @@ mixin LudoPresenceMixin on ChangeNotifier {
     if (reference == null) return;
     try {
       await reference.onDisconnect().remove();
+      if (!identical(_sessionReference, reference)) return;
       await reference.set({
         'state': state,
         'lastChanged': ServerValue.timestamp,
       });
     } catch (error) {
+      if (!identical(_sessionReference, reference)) return;
       localConnectionState = PlayerPresence.reconnecting;
       debugPrint('RTDB presence update failed: $error');
       notifyListeners();
@@ -189,8 +197,7 @@ mixin LudoPresenceMixin on ChangeNotifier {
     _hasRealtimePresenceSnapshot = false;
     _realtimePresence = const {};
     if (reference != null) {
-      unawaited(reference.onDisconnect().cancel());
-      unawaited(reference.remove());
+      unawaited(_removeSession(reference));
     }
   }
 
@@ -207,17 +214,19 @@ mixin LudoPresenceMixin on ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> markPresenceOffline({String? roomId}) async {
-    final reference = _sessionReference;
-    if (reference != null) {
-      try {
-        await reference.onDisconnect().cancel();
-        await reference.remove();
-      } catch (error) {
-        debugPrint('RTDB presence cleanup failed: $error');
-      }
+  Future<void> _removeSession(DatabaseReference reference) async {
+    try {
+      // Keep onDisconnect armed until the removal has been acknowledged.
+      await reference.remove();
+      await reference.onDisconnect().cancel();
+    } catch (error) {
+      debugPrint('RTDB presence cleanup failed: $error');
     }
-    _sessionReference = null;
+  }
+
+  Future<void> markPresenceOffline({String? roomId}) async {
+    if (roomId != null && roomId != _presenceRoomId) return;
+    // Detach synchronously so a late cleanup cannot cancel a resumed session.
     stopPresenceTracking();
     localConnectionState = PlayerPresence.offline;
     notifyListeners();

@@ -8,6 +8,9 @@ import {
   movePieceIntent,
   passNoValidMoveIntent,
   processTurnTimeoutIntent,
+  requestTakeBackControlIntent,
+  recoverGameStateIntent,
+  forfeitMatchIntent,
   REROLL_WINDOW_MILLIS,
   rollDiceIntent,
   sandboxTeleportIntent,
@@ -26,7 +29,7 @@ describe("authoritative gameplay service", () => {
   const db = getFirestore(app);
 
   beforeEach(async () => {
-    for (const collection of ["games", "users", "matchResults"]) {
+    for (const collection of ["games", "users", "matchResults", "accountTransfers", "accountTransferSources"]) {
       const snapshot = await db.collection(collection).get();
       await Promise.all(snapshot.docs.map((document: QueryDocumentSnapshot) => document.ref.delete()));
     }
@@ -34,6 +37,109 @@ describe("authoritative gameplay service", () => {
   });
 
   after(async () => deleteApp(app));
+
+  const intent = {roomCode: "ABCDE", expectedTurnVersion: 1, actionId: "turn_test_1"};
+  const room = db.doc("games/ABCDE");
+  const player = {uid: "player-a"};
+  const peer = {uid: "player-b"};
+
+  async function rejected(action: Promise<unknown>, code: string): Promise<void> {
+    const [result] = await Promise.allSettled([action]);
+    expect(result.status).to.equal("rejected");
+    if (result.status === "rejected") expect(result.reason.code).to.equal(code);
+  }
+
+  it("rejects late rolls and moves while allowing exactly one timeout takeover", async () => {
+    await room.update({turnStartedAt: Timestamp.fromMillis(Date.now() - 31000)});
+    await rejected(rollDiceIntent(db, player, intent), "failed-precondition");
+    await room.update({turnStartedAt: null, turnDeadlineAt: Timestamp.fromMillis(Date.now() - 1),
+      hasRolled: true, turnPhase: "waitingForMove", diceValue: 6});
+    await rejected(movePieceIntent(db, player, {...intent, pieceId: 1}), "failed-precondition");
+    const attempts = await Promise.allSettled([player, peer].map((caller) =>
+      processTurnTimeoutIntent(db, caller, {...intent, actionId: "timeout_" + caller.uid})));
+    expect(attempts.filter((a) => a.status === "fulfilled")).to.have.length(1);
+    const game = (await room.get()).data()!;
+    expect(game.aiControlledPlayers).to.deep.equal([player.uid]);
+    expect(game.turnVersion).to.equal(2);
+    await requestTakeBackControlIntent(db, player, {...intent, expectedTurnVersion: 2});
+    expect((await room.get()).get("aiControlledPlayers")).to.deep.equal([]);
+    await rejected(processTurnTimeoutIntent(db, peer, {...intent, actionId: "stale_bot", expectedTurnVersion: 2}), "aborted");
+  });
+
+  it("does not restore a forfeited seat or allow non-host starts", async () => {
+    await forfeitMatchIntent(db, player, intent);
+    await rejected(requestTakeBackControlIntent(db, player, {
+      ...intent, expectedTurnVersion: 2, actionId: "take_back",
+    }), "failed-precondition");
+    await room.update({status: "waiting", hostUid: player.uid});
+    await rejected(startGameIntent(db, peer, intent), "permission-denied");
+  });
+
+  it("prefers escaping a reachable threat over small extra progress on every board", async () => {
+    const pieces = (...positions: number[]) => positions.map((pos, i) => ({id: i + 1, pos, inHome: false}));
+    for (const boardId of ["classic", "nusantara", "auroraCircuit", "solarisTemple", "christmas", "blossomGarden"]) {
+      await room.set(createInitialGameForTests({
+        boardId, aiControlledPlayers: [player.uid], diceValue: 1, turnPhase: "waitingForMove", hasRolled: true,
+        pieces: {[player.uid]: pieces(6, 18, -1, -1), [peer.uid]: pieces(26, -1, -1, -1)},
+      }));
+      await processTurnTimeoutIntent(db, peer, intent);
+      expect((await room.get()).get("activeMove.pieceId")).to.equal(1);
+    }
+  });
+
+  it("restores pending human control during legacy recovery even when a peer drives it", async () => {
+    await room.update({aiControlledPlayers: [player.uid], activeMove: {stateApplied: false}});
+    const result = await requestTakeBackControlIntent(db, player, intent);
+    expect(result.deferred).to.equal(true);
+    await recoverGameStateIntent(db, peer, {...intent, actionId: "recover_old"});
+    const state = (await room.get()).data()!;
+    expect(state.aiControlledPlayers).to.deep.equal([]);
+    expect(state.pendingReconnectPlayers).to.deep.equal([]);
+    expect(state.activeMove).to.equal(null);
+    await rejected(processTurnTimeoutIntent(db, peer, {
+      ...intent, expectedTurnVersion: 2, actionId: "early_timeout",
+    }), "failed-precondition");
+  });
+
+  it("starts mixed three and four seat games on the saved board and rejects conflicting seat types", async () => {
+    for (const maxPlayers of [3, 4]) {
+      const players = [player.uid, "bot_seat_1", peer.uid, "bot_seat_3"].slice(0, maxPlayers);
+      const seatTypes = Object.fromEntries(players.map((id, i) => [i, id.startsWith("bot_") ? "computer" : "human"]));
+      await room.set(createInitialGameForTests({
+        hostUid: player.uid, status: "waiting", players, maxPlayers, boardId: "blossomGarden",
+        playerNames: Object.fromEntries(players.map((id) => [id, id])),
+        playerSeats: Object.fromEntries(players.map((id, i) => [id, i])),
+        seatTypes: {...seatTypes, 1: "human"},
+      }));
+      await rejected(startGameIntent(db, player, intent), "failed-precondition");
+      await room.update({seatTypes});
+      await startGameIntent(db, player, intent);
+      const game = (await room.get()).data()!;
+      expect(game.players).to.deep.equal(players);
+      expect(game.boardId).to.equal("blossomGarden");
+      expect(game.currentTurn).to.equal(player.uid);
+      expect(game.pieces[peer.uid]).to.have.length(4);
+    }
+  });
+
+  it("transfers one guest balance once across concurrent targets and keeps history copies non-payable", async () => {
+    const guest = db.doc("users/guest");
+    await guest.set({xp: 80, coins: 30});
+    await db.doc("matchResults/ABCDE").set({
+      authorityVersion: 1, participantIds: ["guest", "peer"], ranking: ["guest", "peer"],
+    });
+    const targets = ["first", "second"];
+    const tickets = await Promise.all(targets.map(() => prepareAccountTransferIntent(db, "guest")));
+    const results = await Promise.allSettled(targets.map((target, i) =>
+      completeAccountTransferIntent(db, target, tickets[i])));
+    expect(results.filter((r) => r.status === "fulfilled")).to.have.length(1);
+    const winner = targets[results.findIndex((r) => r.status === "fulfilled")];
+    expect((await guest.get()).get("coins")).to.equal(0);
+    expect((await db.doc("users/" + winner).get()).get("coins")).to.equal(30);
+    const matchId = "ABCDE__merged__guest";
+    expect((await db.doc("matchResults/" + matchId).get()).get("participantIds")).to.deep.equal([winner]);
+    await rejected(claimMatchRewardIntent(db, winner, {matchId}), "failed-precondition");
+  });
 
   async function seedRerollState({
     coins = 200,

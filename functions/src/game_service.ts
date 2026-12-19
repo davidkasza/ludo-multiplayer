@@ -20,6 +20,8 @@ import {
   isMatchFinished,
   isValidMove,
   nextActivePlayer,
+  GOAL_POSITION,
+  OUTER_TRACK_LAST_POSITION,
   Piece,
   reachesGoal,
   resolveNoValidMove,
@@ -335,6 +337,16 @@ function deadlineExpired(game: GameState, now: Timestamp): boolean {
     return startedAt.toMillis() + game.turnDurationSeconds * 1000 <= now.toMillis();
   }
   return game.turnDeadlineAt != null && game.turnDeadlineAt.toMillis() <= now.toMillis();
+}
+
+function humanActionTime(game: GameState): Timestamp {
+  const now = Timestamp.now();
+  if (deadlineExpired(game, now)) {
+    throw new HttpsError("failed-precondition", "The turn deadline has expired.", {
+      reason: "deadline-expired",
+    });
+  }
+  return now;
 }
 
 function rerollWindowExpired(game: GameState, now: Timestamp): boolean {
@@ -662,6 +674,7 @@ export async function rollDiceIntent(
     if (game.aiControlledPlayers.includes(caller.uid)) {
       throw new HttpsError("failed-precondition", "Request control back before rolling.");
     }
+    const now = humanActionTime(game);
     let rolledValue = generatedDiceValue(rollDie);
     if (forcedValue !== 0) {
       if (!game.isTestModeActive || !isSandboxOwnerToken(caller.token)) {
@@ -672,7 +685,6 @@ export async function rollDiceIntent(
       }
       rolledValue = forcedValue;
     }
-    const now = Timestamp.now();
     let allowNoMoveRerollDecision = false;
     if (!hasValidMove(game.pieces[caller.uid] ?? [], rolledValue)) {
       const profile = await transaction.get(db.collection("users").doc(caller.uid));
@@ -866,47 +878,59 @@ export async function movePieceIntent(
     if (game.aiControlledPlayers.includes(caller.uid)) {
       throw new HttpsError("failed-precondition", "Request control back before moving.");
     }
-    const now = Timestamp.now();
+    const now = humanActionTime(game);
     const applied = applyMove(game, caller.uid, intent.actionId, pieceId, now, false);
     transaction.update(roomRef, applied.update);
-    if (applied.matchResult) transaction.set(resultRef, applied.matchResult, {merge: true});
+    if (applied.matchResult) transaction.create(resultRef, applied.matchResult);
     return applied.result;
   });
 }
 
-function botPieceScore(game: GameState, playerId: string, piece: Piece): number {
-  const target = destination(piece, game.diceValue);
-  let score = 0;
-  if (target.inHome && target.pos === 5) score += 10000;
-  else if (target.inHome) score += 3000 + target.pos * 100;
-  if (piece.pos === -1) score += 1800;
-  if (!target.inHome) {
-    const seat = game.playerSeats[playerId] ?? game.players.indexOf(playerId);
-    const global = globalPathIndexForSeat(seat, target.pos);
-    if (SAFE_GLOBAL_POSITIONS.has(global)) score += 450;
-    score += target.pos * 12;
-    if (!SAFE_GLOBAL_POSITIONS.has(global)) {
-      for (const opponentId of game.players) {
-        if (opponentId === playerId) continue;
-        const opponentSeat = game.playerSeats[opponentId] ?? game.players.indexOf(opponentId);
-        if ((game.pieces[opponentId] ?? []).some((opponent) =>
-          opponent.pos >= 0 && !opponent.inHome && globalPathIndexForSeat(opponentSeat, opponent.pos) === global)) {
-          score += 5000;
-          break;
-        }
+function chooseBotPiece(game: GameState, playerId: string): Piece {
+  const seat = game.playerSeats[playerId] ?? game.players.indexOf(playerId);
+  const opponents = new Set<number>();
+  const threatened = new Set<number>();
+  for (const id of game.players) {
+    if (id === playerId || game.finishOrder.includes(id)) continue;
+    const theirSeat = game.playerSeats[id] ?? game.players.indexOf(id);
+    for (const piece of game.pieces[id]) {
+      if (piece.inHome || piece.pos < 0) continue;
+      opponents.add(globalPathIndexForSeat(theirSeat, piece.pos));
+      // Stop at the home entrance. A piece cannot wrap around for another lap.
+      for (let step = 1; step <= 6 && piece.pos + step <= OUTER_TRACK_LAST_POSITION; step++) {
+        const square = globalPathIndexForSeat(theirSeat, piece.pos + step);
+        if (!SAFE_GLOBAL_POSITIONS.has(square)) threatened.add(square);
       }
     }
   }
-  return score;
-}
 
-function chooseBotPiece(game: GameState, playerId: string): Piece {
-  const valid = (game.pieces[playerId] ?? []).filter((piece) => isValidMove(piece, game.diceValue));
-  if (valid.length === 0) throw new HttpsError("data-loss", "The automated move has no legal piece.");
-  valid.sort((left, right) => botPieceScore(game, playerId, right) - botPieceScore(game, playerId, left));
-  const topScore = botPieceScore(game, playerId, valid[0]);
-  const tied = valid.filter((piece) => botPieceScore(game, playerId, piece) === topScore);
-  return tied[randomInt(0, tied.length)];
+  let best = -Infinity;
+  const choices: Piece[] = [];
+  for (const piece of game.pieces[playerId]) {
+    if (!isValidMove(piece, game.diceValue)) continue;
+    const target = destination(piece, game.diceValue);
+    let score = piece.pos === -1 ? 1800 : 0;
+    if (target.inHome) {
+      score += target.pos === GOAL_POSITION ? 10000 : 3000 + target.pos * 100;
+    } else {
+      const square = globalPathIndexForSeat(seat, target.pos);
+      score += target.pos * 12;
+      if (SAFE_GLOBAL_POSITIONS.has(square)) score += 450;
+      else if (opponents.has(square)) score += 5000;
+      const exposed = threatened.has(square);
+      if (exposed) score -= 650;
+      if (!exposed && piece.pos >= 0 && threatened.has(globalPathIndexForSeat(seat, piece.pos))) {
+        score += 500;
+      }
+    }
+    if (score > best) {
+      best = score;
+      choices.length = 0;
+    }
+    if (score === best) choices.push(piece);
+  }
+  if (!choices.length) throw new HttpsError("data-loss", "The automated move has no legal piece.");
+  return choices[randomInt(choices.length)];
 }
 
 export async function processTurnTimeoutIntent(
@@ -962,7 +986,7 @@ export async function processTurnTimeoutIntent(
       const chosen = chooseBotPiece(game, game.currentTurn);
       const applied = applyMove(game, caller.uid, intent.actionId, chosen.id, now, expired);
       transaction.update(roomRef, applied.update);
-      if (applied.matchResult) transaction.set(resultRef, applied.matchResult, {merge: true});
+      if (applied.matchResult) transaction.create(resultRef, applied.matchResult);
       return applied.result;
     }
     throw new HttpsError("data-loss", "The turn phase is inconsistent.");
@@ -1014,9 +1038,14 @@ export async function startGameIntent(
     }
     const orderedPlayers = layout.map((seat) => players.find((id) => seats[id] === seat)!);
     const sandbox = raw.isTestModeActive === true;
-    const knownBots = new Set(["bot_seat_0", "bot_seat_1", "bot_seat_2", "bot_seat_3"]);
-    if (players.some((id) => id.startsWith("bot_") && !knownBots.has(id))) {
-      throw new HttpsError("failed-precondition", "The room contains an invalid automated participant.");
+    const seatTypes = stringMap(raw.seatTypes);
+    if (orderedPlayers[0] !== caller.uid || orderedPlayers.some((id) => {
+      const bot = id.startsWith("bot_");
+      const seatType = seatTypes[seats[id]];
+      return (bot && id !== `bot_seat_${seats[id]}`) ||
+        (seatType != null && seatType !== (bot ? "computer" : "human"));
+    })) {
+      throw new HttpsError("failed-precondition", "The room contains an inconsistent seat assignment.");
     }
     if (sandbox) {
       if (!isSandboxOwnerToken(caller.token)) {
@@ -1148,6 +1177,9 @@ export async function forfeitMatchIntent(
     if (game.finishOrder.includes(caller.uid)) {
       throw new HttpsError("failed-precondition", "A finished player cannot forfeit.");
     }
+    if (game.forfeitedPlayers.includes(caller.uid)) {
+      return {applied: false, actionId: intent.actionId, turnVersion: game.turnVersion};
+    }
     const now = Timestamp.now();
     const nextVersion = game.turnVersion + 1;
     const update: Record<string, unknown> = {
@@ -1197,7 +1229,7 @@ export async function recoverGameStateIntent(
     assertCurrentVersion(game, intent);
     const legacyAction = (game.activeMove && game.activeMove.stateApplied !== true) ||
       (game.activeDiceRoll && game.activeDiceRoll.stateApplied !== true);
-    const missingDeadline = !game.turnStartedAt && !game.turnDeadlineAt;
+    const missingDeadline = (!game.turnStartedAt || game.turnDurationSeconds <= 0) && !game.turnDeadlineAt;
     if (!legacyAction && !missingDeadline) {
       return {applied: false, actionId: intent.actionId, turnVersion: game.turnVersion};
     }
@@ -1207,6 +1239,9 @@ export async function recoverGameStateIntent(
       REROLL_DECISION_PHASE : game.hasRolled ? "waitingForMove" : "waitingForRoll";
     transaction.update(roomRef, {
       ...(legacyAction ? {activeMove: null, activeDiceRoll: null} : {}),
+      // Only a previously authenticated take-back request can populate pending.
+      ...(legacyAction && game.pendingReconnectPlayers.includes(game.currentTurn) ?
+        reconnectOrTakeoverFields(game, game.currentTurn, game.currentTurn, false, nextVersion, now) : {}),
       automationLease: null,
       turnPhase: phase,
       ...turnTiming(now, phase === "waitingForMove" ? MOVE_DECISION_SECONDS : ROLL_DECISION_SECONDS),

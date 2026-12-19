@@ -5,7 +5,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
-import '../../config/progression_config.dart';
 import '../../game/dice_skin.dart';
 import '../../game/ludo_board_theme.dart';
 import '../../game/ludo_palette.dart';
@@ -56,12 +55,7 @@ mixin LudoRoomMixin on ChangeNotifier {
   Future<void> markPresenceReconnecting();
   Future<void> markPresenceOffline({String? roomId});
 
-  Future<ProgressionReward?> claimProgressionForGame(
-    String matchId,
-    LudoGame game,
-  );
-  Future<ProgressionReward?> claimProgressionFromResult(String matchId);
-
+  Future<void> settleMatch(String matchId);
   String get localConnectionState;
   set localConnectionState(String value);
   DateTime get estimatedServerNow;
@@ -294,16 +288,21 @@ mixin LudoRoomMixin on ChangeNotifier {
       final roomCode = _generateRoomCode();
       final ref = db.collection('games').doc(roomCode);
 
-      final created = await db.runTransaction<bool>((transaction) async {
-        final snap = await transaction.get(ref);
+      try {
+        final created = await db.runTransaction<bool>((transaction) async {
+          final snap = await transaction.get(ref);
 
-        if (snap.exists) return false;
+          if (snap.exists) return false;
 
-        transaction.set(ref, gameData);
-        return true;
-      });
+          transaction.set(ref, gameData);
+          return true;
+        });
 
-      if (created) return roomCode;
+        if (created) return roomCode;
+      } on FirebaseException catch (error) {
+        // Other players' active rooms and reserved history IDs both deny access.
+        if (error.code != 'permission-denied' || attempt >= 2) rethrow;
+      }
     }
 
     throw Exception('Could not generate a unique room code');
@@ -322,9 +321,8 @@ mixin LudoRoomMixin on ChangeNotifier {
           (snap) {
             if (generation != _listenerGeneration || gameId != id) return;
             if (!snap.exists || snap.data() == null) {
-              if (gameId == id) {
-                unawaited(claimProgressionFromResult(id));
-                unawaited(clearMyActiveGame(expectedGameId: id));
+              if (!snap.metadata.isFromCache && gameId == id) {
+                unawaited(settleMatch(id));
                 _resetLocalGame(message: 'The room no longer exists.');
               }
               return;
@@ -349,10 +347,9 @@ mixin LudoRoomMixin on ChangeNotifier {
               return;
             }
 
-            syncVisualActiveMove(nextGame.activeMove);
             game = nextGame;
+            syncVisualActiveMove(nextGame.activeMove);
             noteConnectionRestored();
-            startPresenceTracking();
             syncDiceRollAnimation(nextGame.activeDiceRoll);
             syncTurnClock();
             syncRoomHeartbeat();
@@ -361,8 +358,7 @@ mixin LudoRoomMixin on ChangeNotifier {
             if (nextGame.status == 'finished' &&
                 currentUserId != null &&
                 nextGame.players.contains(currentUserId)) {
-              unawaited(claimProgressionForGame(id, nextGame));
-              unawaited(clearMyActiveGame(expectedGameId: id));
+              if (activeGameId == id) unawaited(settleMatch(id));
             } else if (nextGame.status == 'playing' &&
                 nextGame.effectiveTurnDeadline == null) {
               unawaited(_ensureTurnStateInitialized(id));
@@ -761,12 +757,10 @@ mixin LudoRoomMixin on ChangeNotifier {
         playerSeats: {...playerSeats, currentUser.uid: availableSeat},
         maxPlayers: maxPlayers,
       );
-      final playerDiceSkins = DiceSkinResolver.withPlayer(
-        data['playerDiceSkins'],
-        playerIds: updatedPlayers,
-        playerId: currentUser.uid,
-        skinId: preferredDiceSkinId,
-      );
+      // A joining player may write only their own metadata. Missing legacy
+      // skins are resolved locally without rewriting other participants.
+      final playerDiceSkins = _dynamicMap(data['playerDiceSkins'])
+        ..[currentUser.uid] = DiceSkinResolver.normalizeId(preferredDiceSkinId);
       playerSeats[currentUser.uid] = availableSeat;
 
       final pieces = _dynamicMap(data['pieces']);
@@ -782,29 +776,15 @@ mixin LudoRoomMixin on ChangeNotifier {
       final isPublic = data['isPublic'] is bool
           ? data['isPublic'] as bool
           : true;
-      final hostUid = _string(data['hostUid']).isNotEmpty
-          ? _string(data['hostUid'])
-          : (players.isNotEmpty ? players.first : currentUser.uid);
       transaction.update(ref, {
         'players': updatedPlayers,
         'playerNames': playerNames,
         'preferredColors': preferredColors,
         'playerDiceSkins': playerDiceSkins,
         'playerSeats': playerSeats,
-        'seatTypes': _seatTypesToFirestore(seatTypes),
-        'hostUid': hostUid,
         'pieces': pieces,
-        'maxPlayers': maxPlayers,
-        'opponentType': LudoGame.deriveOpponentType(
-          seatTypes: seatTypes,
-          maxPlayers: maxPlayers,
-        ),
-        'isPublic': isPublic,
         'openSeats': openSeats,
         'matchmakingOpen': isPublic && openHumanSeats > 0,
-        'status': 'waiting',
-        'activeMove': null,
-        'activeDiceRoll': null,
         'lastActivityAt': FieldValue.serverTimestamp(),
         'expiresAt': _expiresAfter(waitingRoomLease),
       });
@@ -1004,10 +984,8 @@ mixin LudoRoomMixin on ChangeNotifier {
         final preferredColors = _dynamicMap(data['preferredColors'])
           ..removeWhere((key, _) => _isBotId(key));
         final rawPlayerDiceSkins = _dynamicMap(data['playerDiceSkins']);
-        final playerDiceSkins = DiceSkinResolver.normalizePlayerMap(
-          rawPlayerDiceSkins,
-          humanPlayers,
-        );
+        final playerDiceSkins = Map<String, dynamic>.of(rawPlayerDiceSkins)
+          ..removeWhere((key, _) => _isBotId(key));
         if (!rawPlayerDiceSkins.containsKey(hostUid)) {
           playerDiceSkins[hostUid] = DiceSkinResolver.normalizeId(
             preferredDiceSkinId,
@@ -1022,10 +1000,12 @@ mixin LudoRoomMixin on ChangeNotifier {
           final seat = entry.key;
           final playerId = entry.value;
           updatedPlayerSeats[playerId] = seat;
-          preferredColors.putIfAbsent(
-            playerId,
-            () => LudoPalette.defaultForSeat(seat),
-          );
+          if (playerId == hostUid) {
+            preferredColors.putIfAbsent(
+              playerId,
+              () => LudoPalette.defaultForSeat(seat),
+            );
+          }
           updatedPieces[playerId] = createDefaultPieces(initialPos);
         }
 
@@ -1245,21 +1225,26 @@ mixin LudoRoomMixin on ChangeNotifier {
             'preferredColors': preferredColors,
             'playerDiceSkins': playerDiceSkins,
             'playerSeats': playerSeats,
-            'seatTypes': _seatTypesToFirestore(seatTypes),
             'pieces': pieces,
             'playerPresence': playerPresence,
             'openSeats': openSeats,
             'matchmakingOpen': isPublic && openHumanSeats > 0,
-            'currentTurn': players.isNotEmpty ? players.first : '',
             'lastActivityAt': FieldValue.serverTimestamp(),
             'expiresAt': _expiresAfter(waitingRoomLease),
           });
         });
-        if (startedWhileLeaving) await markMyselfForfeit();
+        if (startedWhileLeaving && !await markMyselfForfeit()) {
+          statusMessage = 'The match started. Please try leaving again.';
+          notifyListeners();
+          return;
+        }
       } catch (error) {
         if (kDebugMode) {
           print('Leave room error: $error');
         }
+        statusMessage = 'Could not leave the room. Please try again.';
+        notifyListeners();
+        return;
       }
     }
 
@@ -1275,16 +1260,14 @@ mixin LudoRoomMixin on ChangeNotifier {
     try {
       final snapshot = await db.collection('games').doc(roomId).get();
       if (!snapshot.exists || snapshot.data() == null) {
-        await claimProgressionFromResult(roomId);
-        await clearMyActiveGame(expectedGameId: roomId);
+        if (!snapshot.metadata.isFromCache) await settleMatch(roomId);
         return false;
       }
 
       final candidate = LudoGame.fromMap(snapshot.data()!);
       if (candidate.status == 'finished' &&
           candidate.players.contains(currentUser.uid)) {
-        await claimProgressionForGame(roomId, candidate);
-        await clearMyActiveGame(expectedGameId: roomId);
+        await settleMatch(roomId);
         return false;
       }
 
@@ -1342,20 +1325,20 @@ mixin LudoRoomMixin on ChangeNotifier {
   }
 
   void quitToMenu() {
-    final currentId = gameId;
-    if (game?.status == 'finished' && currentId.isNotEmpty) {
-      unawaited(clearMyActiveGame(expectedGameId: currentId));
-    }
     _resetLocalGame();
   }
 
-  void _resetLocalGame({String message = ''}) {
+  void disposeRoomListener() {
     _listenerGeneration++;
     unawaited(gameSubscription?.cancel());
     gameSubscription = null;
     _legacyRecoveryTimer?.cancel();
     _legacyRecoveryTimer = null;
     _legacyRecoveryKey = null;
+  }
+
+  void _resetLocalGame({String message = ''}) {
+    disposeRoomListener();
     stopPresenceTracking();
     stopChatTracking();
     localConnectionState = PlayerPresence.offline;

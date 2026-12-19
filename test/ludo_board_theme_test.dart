@@ -45,6 +45,8 @@ void main() {
         'auroraCircuit': 'Aurora Circuit',
         'solarisTemple': 'Solaris Temple',
         'nusantara': 'Nusantara',
+        'blossomGarden': 'Blossom Garden',
+        'christmas': 'Christmas',
       });
     });
 

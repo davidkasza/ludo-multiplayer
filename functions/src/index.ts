@@ -3,7 +3,7 @@ import {getFirestore} from "firebase-admin/firestore";
 import {setGlobalOptions} from "firebase-functions/v2";
 import {CallableRequest, onCall} from "firebase-functions/v2/https";
 
-import {requireAuthUid} from "./auth";
+import {requireAuthUid, transferUid} from "./auth";
 import {
   CallerIdentity,
   forfeitMatchIntent,
@@ -80,7 +80,7 @@ export const claimMatchReward = onCall(callableOptions, (request) =>
   claimMatchRewardIntent(db, requireAuthUid(request.auth), request.data));
 
 export const prepareAccountTransfer = onCall(callableOptions, (request) =>
-  prepareAccountTransferIntent(db, requireAuthUid(request.auth)));
+  prepareAccountTransferIntent(db, transferUid(request.auth, "anonymous")));
 
 export const completeAccountTransfer = onCall(callableOptions, (request) =>
-  completeAccountTransferIntent(db, requireAuthUid(request.auth), request.data));
+  completeAccountTransferIntent(db, transferUid(request.auth, "google.com"), request.data));

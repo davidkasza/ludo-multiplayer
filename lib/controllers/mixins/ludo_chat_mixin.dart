@@ -1,14 +1,13 @@
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../models/ludo_models.dart';
 
 mixin LudoChatMixin on ChangeNotifier {
-  FirebaseFirestore get db;
+  LudoGame? get game;
   FirebaseDatabase get realtimeDb;
   User? get user;
   String get gameId;
@@ -17,7 +16,12 @@ mixin LudoChatMixin on ChangeNotifier {
   String? _chatRoomId;
   LudoChat? _realtimeChat;
 
-  LudoChat? get realtimeChat => _realtimeChat;
+  LudoChat? get realtimeChat {
+    final chat = _realtimeChat;
+    return chat != null && game?.players.contains(chat.sender) == true
+        ? chat
+        : null;
+  }
 
   void startChatTracking(String roomId) {
     if (roomId.isEmpty || _chatRoomId == roomId) return;
@@ -64,19 +68,7 @@ mixin LudoChatMixin on ChangeNotifier {
       });
     } catch (error) {
       debugPrint('RTDB chat send failed: $error');
-      // Compatibility fallback while RTDB/rules are being enabled. Once
-      // configured, normal chat traffic never touches the game document.
-      await db.collection('games').doc(roomId).update({
-        'activeChat': {
-          'sender': currentUser.uid,
-          'message': trimmed.substring(
-            0,
-            trimmed.length > 120 ? 120 : trimmed.length,
-          ),
-          'timestamp': DateTime.now().millisecondsSinceEpoch,
-        },
-        'lastActivityAt': FieldValue.serverTimestamp(),
-      });
+      // Active game documents are server-only. Never retry chat there.
     }
   }
 }

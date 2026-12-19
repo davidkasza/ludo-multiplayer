@@ -66,15 +66,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
     if (name.isEmpty || name.length > 15 || _savingName) return;
 
     setState(() => _savingName = true);
-    await widget.controller.updateProfileName(name);
+    final saved = await widget.controller.updateProfileName(name);
 
     if (!mounted) return;
-    widget.onNameChanged(name);
+    if (saved) widget.onNameChanged(name);
     setState(() => _savingName = false);
 
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Profile name saved.'),
+      SnackBar(
+        content: Text(
+          saved
+              ? 'Profile name saved.'
+              : 'Could not save your name. Please try again.',
+        ),
         behavior: SnackBarBehavior.floating,
       ),
     );

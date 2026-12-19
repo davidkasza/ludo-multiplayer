@@ -23,6 +23,15 @@ export function requireAuthUid(auth: AuthIdentity | undefined): string {
   return auth.uid;
 }
 
+export function transferUid(auth: AuthIdentity | undefined, provider: "anonymous" | "google.com"): string {
+  const uid = requireAuthUid(auth);
+  const firebase = auth?.token.firebase as TokenLike | undefined;
+  if (firebase?.sign_in_provider !== provider) {
+    throw new HttpsError("permission-denied", "Only guest-to-Google account transfers are supported.");
+  }
+  return uid;
+}
+
 export function requireSandboxOwner(auth: AuthIdentity | undefined): void {
   requireAuthUid(auth);
   if (!isSandboxOwnerToken(auth?.token as TokenLike | undefined)) {

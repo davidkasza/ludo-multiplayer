@@ -167,8 +167,8 @@ describe("Firestore authority rules", () => {
       email: "other@example.com",
       email_verified: true,
     }).firestore();
-    await assertSucceeds(setDoc(doc(other, "games/NORMAL"), baseGame("other-uid", false)));
-    await assertFails(updateDoc(doc(other, "games/NORMAL"), {isTestModeActive: true}));
+    await assertSucceeds(setDoc(doc(other, "games/NORML"), baseGame("other-uid", false)));
+    await assertFails(updateDoc(doc(other, "games/NORML"), {isTestModeActive: true}));
   });
 
   it("does not let room creation inject an arbitrary human participant", async () => {
@@ -188,6 +188,8 @@ describe("Firestore authority rules", () => {
     await env.withSecurityRulesDisabled(async (context) => {
       const room = baseGame("host");
       room.players = ["host"];
+      room.seatTypes = {"0": "human", "2": "human"};
+      room.isPublic = true;
       room.maxPlayers = 2;
       room.openSeats = 1;
       room.matchmakingOpen = true;
@@ -220,6 +222,8 @@ describe("Firestore authority rules", () => {
     await env.withSecurityRulesDisabled(async (context) => {
       const room = baseGame("host");
       room.players = ["host"];
+      room.seatTypes = {"0": "human", "2": "human"};
+      room.isPublic = true;
       room.maxPlayers = 2;
       room.openSeats = 1;
       room.matchmakingOpen = true;
@@ -231,7 +235,7 @@ describe("Firestore authority rules", () => {
       await setDoc(doc(context.firestore(), "games/JOINY"), room);
     });
     const joiner = env.authenticatedContext("joiner").firestore();
-    await assertSucceeds(updateDoc(doc(joiner, "games/JOINY"), {
+    const join = {
       players: ["host", "joiner"],
       playerNames: {host: "Host", joiner: "Joiner"},
       preferredColors: {host: "blue", joiner: "red"},
@@ -245,7 +249,33 @@ describe("Firestore authority rules", () => {
       matchmakingOpen: false,
       lastActivityAt: serverTimestamp(),
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-    }));
+    };
+    const roomRef = doc(joiner, "games/JOINY");
+    await assertFails(updateDoc(roomRef, {...join, playerSeats: {host: 0, joiner: 0}}));
+    await assertFails(updateDoc(roomRef, {...join, boardId: "christmas"}));
+    await assertFails(updateDoc(roomRef, {...join, playerNames: {host: "Host", joiner: "  "}}));
+    await assertSucceeds(updateDoc(roomRef, join));
+    const hostRef = doc(env.authenticatedContext("host").firestore(), "games/JOINY");
+    await assertFails(updateDoc(hostRef, {"playerNames.joiner": "Changed"}));
+    await assertSucceeds(updateDoc(hostRef, {boardId: "blossomGarden"}));
+    await assertSucceeds(updateDoc(roomRef, {"preferredColors.joiner": "green"}));
+    const leave = {
+      players: ["host"], playerNames: {host: "Host"}, preferredColors: {host: "blue"},
+      playerDiceSkins: {host: "classic"}, playerSeats: {host: 0}, pieces: {host: join.pieces.host},
+      openSeats: 1, matchmakingOpen: true,
+    };
+    await assertFails(updateDoc(roomRef, {...leave, seatTypes: {"0": "human", "2": "computer"}}));
+    await assertSucceeds(updateDoc(roomRef, leave));
+  });
+
+  it("reserves historic result codes and rejects inconsistent public availability", async () => {
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "matchResults/ABCDE"), {participantIds: ["old"]});
+    });
+    const db = env.authenticatedContext("host").firestore();
+    await assertFails(setDoc(doc(db, "games/ABCDE"), baseGame("host")));
+    await assertFails(setDoc(doc(db, "games/WRONG"), {...baseGame("host"), matchmakingOpen: true}));
+    await assertFails(setDoc(doc(db, "users/host"), {mergedSourceUids: ["other"]}));
   });
 
   it("keeps legitimate verified-owner waiting-room Sandbox settings writable", async () => {

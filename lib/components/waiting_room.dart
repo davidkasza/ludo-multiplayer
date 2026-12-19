@@ -40,6 +40,8 @@ class _WaitingRoomState extends State<WaitingRoom> {
     2: LudoGame.humanSeat,
   };
 
+  bool _draftPublic = false;
+  bool _draftSandbox = false;
   int _draftRevision = 0;
   bool _saveQueued = false;
   bool _saveInFlight = false;
@@ -88,7 +90,11 @@ class _WaitingRoomState extends State<WaitingRoom> {
     if (LudoBoardThemeResolver.normalizeId(game.boardId) != _draftBoardId) {
       return false;
     }
-    if (game.maxPlayers != _draftMaxPlayers) return false;
+    if (game.maxPlayers != _draftMaxPlayers ||
+        game.isPublic != _draftPublic ||
+        game.isTestModeActive != _draftSandbox) {
+      return false;
+    }
 
     final layout = LudoGame.seatLayoutForMaxPlayers(_draftMaxPlayers);
     for (final seat in layout) {
@@ -125,6 +131,8 @@ class _WaitingRoomState extends State<WaitingRoom> {
     }
 
     _draftRoomId = controller.gameId;
+    _draftPublic = game.isPublic;
+    _draftSandbox = game.isTestModeActive;
     _draftBoardId = LudoBoardThemeResolver.normalizeId(game.boardId);
     _draftMaxPlayers = game.maxPlayers;
     _draftSeatTypes = _normalizeSeatTypes(
@@ -202,6 +210,13 @@ class _WaitingRoomState extends State<WaitingRoom> {
     }
 
     final revision = _draftRevision;
+    // Match the transaction's private-room normalization before awaiting the snapshot.
+    _draftPublic =
+        _draftPublic &&
+        !_draftSandbox &&
+        _draftSeatTypes.entries.any(
+          (entry) => entry.key != 0 && entry.value == LudoGame.humanSeat,
+        );
     final boardId = _draftBoardId;
     final maxPlayers = _draftMaxPlayers;
     final seatTypes = Map<int, String>.from(_draftSeatTypes);
@@ -213,10 +228,10 @@ class _WaitingRoomState extends State<WaitingRoom> {
 
     final saved = await controller.updateWaitingRoomSettings(
       selectedBoard: boardId,
-      isTestMode: game.isTestModeActive,
+      isTestMode: _draftSandbox,
       maxPlayers: maxPlayers,
       seatTypes: seatTypes,
-      isPublic: game.isPublic,
+      isPublic: _draftPublic,
     );
 
     if (!mounted) return;
@@ -227,12 +242,7 @@ class _WaitingRoomState extends State<WaitingRoom> {
       if (!saved && revision == _draftRevision) {
         _awaitingRemoteAck = false;
         _saveQueued = false;
-        _draftBoardId = LudoBoardThemeResolver.normalizeId(game.boardId);
-        _draftMaxPlayers = game.maxPlayers;
-        _draftSeatTypes = _normalizeSeatTypes(
-          maxPlayers: game.maxPlayers,
-          source: game.seatTypes,
-        );
+        _syncDraftFromRemote(force: true);
       } else if (saved && revision == _draftRevision) {
         final currentGame = controller.game;
         _awaitingRemoteAck =
@@ -346,23 +356,16 @@ class _WaitingRoomState extends State<WaitingRoom> {
     );
   }
 
-  void _updateSettings({
-    required LudoGame game,
-    String? selectedBoard,
-    bool? isTestMode,
-    int? maxPlayers,
-    Map<int, String>? seatTypes,
-    bool? isPublic,
-  }) {
-    unawaited(
-      controller.updateWaitingRoomSettings(
-        selectedBoard: selectedBoard ?? game.boardId,
-        isTestMode: isTestMode ?? game.isTestModeActive,
-        maxPlayers: maxPlayers ?? _draftMaxPlayers,
-        seatTypes: seatTypes ?? _draftSeatTypes,
-        isPublic: isPublic ?? game.isPublic,
-      ),
-    );
+  void _updateSettings({required bool isTestMode, required bool isPublic}) {
+    if (!controller.isHost) return;
+    setState(() {
+      _draftPublic = isPublic;
+      _draftSandbox = isTestMode;
+      _draftRevision++;
+      _saveQueued = true;
+      _awaitingRemoteAck = false;
+    });
+    _scheduleSettingsSave();
   }
 
   Future<void> _showColourPicker({
@@ -487,8 +490,9 @@ class _WaitingRoomState extends State<WaitingRoom> {
     var boardId = isHost
         ? _draftBoardId
         : LudoBoardThemeResolver.normalizeId(game.boardId);
-    var sandbox = game.isTestModeActive;
-    var isPublic = game.isPublic && hasHumanOpponentSeat;
+    var sandbox = isHost ? _draftSandbox : game.isTestModeActive;
+    var isPublic =
+        (isHost ? _draftPublic : game.isPublic) && hasHumanOpponentSeat;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -521,12 +525,7 @@ class _WaitingRoomState extends State<WaitingRoom> {
                     enabled: isHost && hasHumanOpponentSeat,
                     onChanged: (value) {
                       setSheetState(() => isPublic = value);
-                      _updateSettings(
-                        game: game,
-                        selectedBoard: boardId,
-                        isTestMode: sandbox,
-                        isPublic: value,
-                      );
+                      _updateSettings(isTestMode: sandbox, isPublic: value);
                     },
                   ),
                   if (controller.canUseSandbox) ...[
@@ -541,12 +540,7 @@ class _WaitingRoomState extends State<WaitingRoom> {
                       accentColor: AppColors.yellowSafeBorder,
                       onChanged: (value) {
                         setSheetState(() => sandbox = value);
-                        _updateSettings(
-                          game: game,
-                          selectedBoard: boardId,
-                          isTestMode: value,
-                          isPublic: isPublic,
-                        );
+                        _updateSettings(isTestMode: value, isPublic: isPublic);
                       },
                     ),
                   ],
